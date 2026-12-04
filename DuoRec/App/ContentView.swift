@@ -113,18 +113,19 @@ struct ContentView: View {
                 Button("recording.reveal_recovery") { recorder.revealRecoveryFiles() }
             }
         } message: {
-            Text(recorder.errorMessage ?? String(localized: "error.unknown"))
+            Text(recorder.errorMessage ?? String(localized: "error.unknown", bundle: InterfaceLanguage.bundle))
         }
     }
 }
 
 private struct RecordingView: View {
     @EnvironmentObject private var recorder: RecorderModel
+    @Environment(\.locale) private var locale
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text(recorder.statusText)
+                Text(recorder.statusText(bundle: InterfaceLanguage.bundle(for: locale)))
                     .font(.title2.weight(.semibold))
 
                 if !recorder.hasAllPermissions {
@@ -232,7 +233,7 @@ private struct RecordingView: View {
                         recorder.chooseOutputFolder()
                     } label: {
                         HStack(spacing: 6) {
-                            Text(recorder.outputFolderDisplayName)
+                            Text(recorder.outputFolderDisplayName(bundle: InterfaceLanguage.bundle(for: locale)))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 0)
@@ -255,6 +256,7 @@ private struct RecordingView: View {
 
 private struct RecordingActionButton: View {
     @EnvironmentObject private var recorder: RecorderModel
+    @Environment(\.locale) private var locale
 
     var body: some View {
         Button {
@@ -272,7 +274,7 @@ private struct RecordingActionButton: View {
                 } else {
                     Image(systemName: recorder.isRecording ? "stop.fill" : "record.circle")
                 }
-                Text(recorder.primaryActionTitle)
+                Text(recorder.primaryActionTitle(bundle: InterfaceLanguage.bundle(for: locale)))
             }
             .padding(.horizontal, 12)
         }
@@ -284,6 +286,7 @@ private struct RecordingActionButton: View {
 
 private struct RecordingStatusBar: View {
     @EnvironmentObject private var recorder: RecorderModel
+    @Environment(\.locale) private var locale
 
     var body: some View {
         VStack(spacing: 0) {
@@ -292,7 +295,7 @@ private struct RecordingStatusBar: View {
                 Image(systemName: recorder.isRecording ? "record.circle.fill" : "waveform")
                     .foregroundStyle(recorder.isRecording ? .red : .secondary)
                     .accessibilityHidden(true)
-                Text(recorder.statusText)
+                Text(recorder.statusText(bundle: InterfaceLanguage.bundle(for: locale)))
                     .lineLimit(1)
                 if recorder.isRecording || recorder.isFinishing {
                     Text(recorder.formattedElapsedTime)
@@ -311,9 +314,24 @@ private struct RecordingStatusBar: View {
 struct RecorderSettingsView: View {
     @EnvironmentObject private var recorder: RecorderModel
     @EnvironmentObject private var updater: AppUpdater
+    @Binding var interfaceLanguage: InterfaceLanguage
 
     var body: some View {
         Form {
+            Section {
+                Picker("settings.interface_language", selection: Binding(
+                    get: { interfaceLanguage },
+                    set: { language in
+                        language.save()
+                        interfaceLanguage = language
+                    }
+                )) {
+                    Text("settings.language.system").tag(InterfaceLanguage.system)
+                    Text(verbatim: "English").tag(InterfaceLanguage.english)
+                    Text(verbatim: "简体中文").tag(InterfaceLanguage.simplifiedChinese)
+                }
+                .pickerStyle(.menu)
+            }
             Section("permissions.title") {
                 RecordingPermissionsView()
             }
@@ -322,13 +340,14 @@ struct RecorderSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 310)
+        .frame(width: 480, height: 360)
         .task { await recorder.refreshPermissions() }
     }
 }
 
 private struct RecordingPermissionsView: View {
     @EnvironmentObject private var recorder: RecorderModel
+    @Environment(\.locale) private var locale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -381,12 +400,13 @@ private struct RecordingPermissionsView: View {
     }
 
     private var permissionHelp: String {
-        switch recorder.screenAccess {
-        case .checking: String(localized: "permissions.checking_help")
-        case .needsAuthorization: String(localized: "permissions.request_help")
-        case .denied: String(localized: "error.permission.screen_denied")
+        let bundle = InterfaceLanguage.bundle(for: locale)
+        return switch recorder.screenAccess {
+        case .checking: String(localized: "permissions.checking_help", bundle: bundle)
+        case .needsAuthorization: String(localized: "permissions.request_help", bundle: bundle)
+        case .denied: String(localized: "error.permission.screen_denied", bundle: bundle)
         case .unavailable(let detail): detail
-        case .granted: String(localized: "permissions.help")
+        case .granted: String(localized: "permissions.help", bundle: bundle)
         }
     }
 }

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct RecordingListView: View {
     @EnvironmentObject private var recorder: RecorderModel
+    @Environment(\.locale) private var locale
     @ObservedObject var transcription: TranscriptionModel
     @ObservedObject var models: WhisperModelStore
     let openTranscription: () -> Void
@@ -136,13 +137,13 @@ struct RecordingListView: View {
                 if let draft {
                     renameField(for: draft)
                 } else {
-                    Text(recording.displayTitle)
+                    Text(recording.displayTitle(locale: locale))
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(recording.id.lastPathComponent)
                 }
-                Text(recording.details)
+                Text(recording.details(locale: locale))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -295,7 +296,7 @@ struct RecordingListView: View {
 
         let files = recording.files
         guard folder == recorder.outputFolderURL, files.allSatisfy(\.isUnchanged) else {
-            trashError = String(localized: "recordings.trash.changed")
+            trashError = String(localized: "recordings.trash.changed", bundle: InterfaceLanguage.bundle)
             return
         }
 
@@ -306,7 +307,7 @@ struct RecordingListView: View {
             for file in files {
                 let trashed = try await NSWorkspace.shared.recycle([file.url])
                 guard trashed.count == 1 else {
-                    trashError = String(localized: "recordings.trash.incomplete")
+                    trashError = String(localized: "recordings.trash.incomplete", bundle: InterfaceLanguage.bundle)
                     break
                 }
                 moved.append(file.url)
@@ -323,6 +324,7 @@ struct RecordingListView: View {
 }
 
 private struct RecordingPreviewBar: View {
+    @Environment(\.locale) private var locale
     let preview: RecordingPreview
     let recording: SavedRecording
     let toggle: () -> Void
@@ -340,7 +342,7 @@ private struct RecordingPreviewBar: View {
             .help(playbackAction)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(recording.displayTitle)
+                Text(recording.displayTitle(locale: locale))
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -384,13 +386,13 @@ private struct RecordingPreviewBar: View {
 }
 
 private extension SavedRecording {
-    var displayTitle: String {
-        name ?? dateLabel ?? id.deletingPathExtension().lastPathComponent
+    func displayTitle(locale: Locale) -> String {
+        name ?? dateLabel(locale: locale) ?? id.deletingPathExtension().lastPathComponent
     }
 
-    var details: String {
+    func details(locale: Locale) -> String {
         [
-            name == nil ? nil : dateLabel,
+            name == nil ? nil : dateLabel(locale: locale),
             formatRecordingTime(duration),
             ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
         ]
@@ -398,9 +400,9 @@ private extension SavedRecording {
         .joined(separator: " · ")
     }
 
-    private var dateLabel: String? {
+    private func dateLabel(locale: Locale) -> String? {
         guard let date else { return nil }
-        let format = Date.FormatStyle().month(.abbreviated).day().hour().minute()
+        let format = Date.FormatStyle().month(.abbreviated).day().hour().minute().locale(locale)
         return date.formatted(Calendar.current.isDate(date, equalTo: .now, toGranularity: .year) ? format : format.year())
     }
 }

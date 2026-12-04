@@ -199,13 +199,13 @@ enum AudioWriterError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .cannotAddInputs: String(localized: "error.audio_writer.cannot_add_inputs")
-        case .startFailed: String(localized: "error.audio_writer.start_failed")
-        case .appendFailed: String(localized: "error.audio_writer.append_failed")
-        case .finishFailed: String(localized: "error.audio_writer.finish_failed")
-        case .noAudio: String(localized: "error.audio_writer.no_audio")
-        case .missingTrack: String(localized: "error.audio_writer.missing_track")
-        case .exportUnavailable: String(localized: "error.audio_writer.export_unavailable")
+        case .cannotAddInputs: String(localized: "error.audio_writer.cannot_add_inputs", bundle: InterfaceLanguage.bundle)
+        case .startFailed: String(localized: "error.audio_writer.start_failed", bundle: InterfaceLanguage.bundle)
+        case .appendFailed: String(localized: "error.audio_writer.append_failed", bundle: InterfaceLanguage.bundle)
+        case .finishFailed: String(localized: "error.audio_writer.finish_failed", bundle: InterfaceLanguage.bundle)
+        case .noAudio: String(localized: "error.audio_writer.no_audio", bundle: InterfaceLanguage.bundle)
+        case .missingTrack: String(localized: "error.audio_writer.missing_track", bundle: InterfaceLanguage.bundle)
+        case .exportUnavailable: String(localized: "error.audio_writer.export_unavailable", bundle: InterfaceLanguage.bundle)
         }
     }
 }

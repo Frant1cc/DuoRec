@@ -47,7 +47,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         } catch {
             errorHandler(
                 String(
-                    format: String(localized: "error.write_recording_detail"),
+                    format: String(localized: "error.write_recording_detail", bundle: InterfaceLanguage.bundle),
                     error.localizedDescription
                 )
             )
@@ -57,7 +57,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         errorHandler(
             String(
-                format: String(localized: "error.system_stopped_recording_detail"),
+                format: String(localized: "error.system_stopped_recording_detail", bundle: InterfaceLanguage.bundle),
                 error.localizedDescription
             )
         )

@@ -82,33 +82,33 @@ final class RecorderModel: ObservableObject {
     var hasAllPermissions: Bool { hasScreenPermission && hasMicrophonePermission }
     var hasScreenPermission: Bool { screenAccess == .granted }
 
-    var outputFolderDisplayName: String {
+    func outputFolderDisplayName(bundle: Bundle) -> String {
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         if outputFolderURL == downloads?.appendingPathComponent("DuoRec", isDirectory: true) {
-            return String(localized: "output.default_folder_name")
+            return String(localized: "output.default_folder_name", bundle: bundle)
         }
         return outputFolderURL.lastPathComponent
     }
 
-    var statusText: String {
-        if isUpdateSessionActive { return String(localized: "updates.in_progress") }
+    func statusText(bundle: Bundle) -> String {
+        if isUpdateSessionActive { return String(localized: "updates.in_progress", bundle: bundle) }
         return switch state {
-        case .idle: String(localized: "status.ready")
-        case .monitoring: String(localized: "status.monitoring")
+        case .idle: String(localized: "status.ready", bundle: bundle)
+        case .monitoring: String(localized: "status.monitoring", bundle: bundle)
         case .startingRecording, .startingMonitoring, .stoppingMonitoring:
-            String(localized: "status.preparing")
-        case .recording: String(localized: "status.recording")
-        case .saving, .recovering: String(localized: "status.finishing")
+            String(localized: "status.preparing", bundle: bundle)
+        case .recording: String(localized: "status.recording", bundle: bundle)
+        case .saving, .recovering: String(localized: "status.finishing", bundle: bundle)
         }
     }
 
-    var primaryActionTitle: String {
+    func primaryActionTitle(bundle: Bundle) -> String {
         switch state {
-        case .idle, .monitoring: String(localized: "action.start_recording")
+        case .idle, .monitoring: String(localized: "action.start_recording", bundle: bundle)
         case .startingRecording, .startingMonitoring, .stoppingMonitoring:
-            String(localized: "action.preparing")
-        case .recording: String(localized: "action.stop_and_save")
-        case .saving, .recovering: String(localized: "action.saving")
+            String(localized: "action.preparing", bundle: bundle)
+        case .recording: String(localized: "action.stop_and_save", bundle: bundle)
+        case .saving, .recovering: String(localized: "action.saving", bundle: bundle)
         }
     }
 
@@ -203,9 +203,9 @@ final class RecorderModel: ObservableObject {
     func chooseOutputFolder() {
         guard canEditSettings else { return }
         let panel = NSOpenPanel()
-        panel.title = String(localized: "folder_picker.title")
-        panel.prompt = String(localized: "folder_picker.choose")
-        panel.message = String(localized: "folder_picker.message")
+        panel.title = String(localized: "folder_picker.title", bundle: InterfaceLanguage.bundle)
+        panel.prompt = String(localized: "folder_picker.choose", bundle: InterfaceLanguage.bundle)
+        panel.message = String(localized: "folder_picker.message", bundle: InterfaceLanguage.bundle)
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -223,7 +223,7 @@ final class RecorderModel: ObservableObject {
             )
             UserDefaults.standard.set(bookmark, forKey: Self.outputFolderBookmarkKey)
         } catch {
-            errorMessage = String(localized: "error.folder_bookmark")
+            errorMessage = String(localized: "error.folder_bookmark", bundle: InterfaceLanguage.bundle)
         }
     }
 
@@ -258,7 +258,7 @@ final class RecorderModel: ObservableObject {
             // recording; do not issue a separate permission probe first.
             await requestMicrophonePermission()
             guard hasMicrophonePermission else {
-                throw RecorderError.permission(String(localized: "error.permission.microphone"))
+                throw RecorderError.permission(String(localized: "error.permission.microphone", bundle: InterfaceLanguage.bundle))
             }
             try beginAccessingOutputFolder()
             let rawURL = try makeRawRecordingURL()
@@ -322,7 +322,7 @@ final class RecorderModel: ObservableObject {
         do {
             await requestMicrophonePermission()
             guard hasMicrophonePermission else {
-                throw RecorderError.permission(String(localized: "error.permission.microphone"))
+                throw RecorderError.permission(String(localized: "error.permission.microphone", bundle: InterfaceLanguage.bundle))
             }
             let output = CaptureOutput(
                 writer: nil,
@@ -418,11 +418,11 @@ final class RecorderModel: ObservableObject {
             // A failed writer may still contain readable movie fragments. Only
             // advertise a backup after AVFoundation has verified its audio.
             if let rawRecordingURL, await preserveReadableRecording(rawRecordingURL) {
-                errorMessage = String(localized: "error.saved_raw_recording")
+                errorMessage = String(localized: "error.saved_raw_recording", bundle: InterfaceLanguage.bundle)
                 return true
             }
             hasRecoveryFiles = true
-            errorMessage = String(localized: "error.recording_retained") + "\n" + error.localizedDescription
+            errorMessage = String(localized: "error.recording_retained", bundle: InterfaceLanguage.bundle) + "\n" + error.localizedDescription
             return false
         }
     }
@@ -480,11 +480,11 @@ final class RecorderModel: ObservableObject {
                 catch { failed = true }
             }
             hasRecoveryFiles = failed
-            if failed { errorMessage = String(localized: "error.recovery_retained") }
+            if failed { errorMessage = String(localized: "error.recovery_retained", bundle: InterfaceLanguage.bundle) }
             return !failed
         } catch {
             hasRecoveryFiles = true
-            errorMessage = String(localized: "error.recovery_retained") + "\n" + error.localizedDescription
+            errorMessage = String(localized: "error.recovery_retained", bundle: InterfaceLanguage.bundle) + "\n" + error.localizedDescription
             return false
         }
     }
@@ -535,7 +535,7 @@ final class RecorderModel: ObservableObject {
             let result = await permissionCheckTask.value
             switch result {
             case .denied:
-                throw RecorderError.permission(String(localized: "error.permission.screen_denied"))
+                throw RecorderError.permission(String(localized: "error.permission.screen_denied", bundle: InterfaceLanguage.bundle))
             case .unavailable(let detail):
                 throw RecorderError.permission(detail)
             default: break
@@ -623,7 +623,7 @@ final class RecorderModel: ObservableObject {
         formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
         let destination = uniqueURL(
             in: outputFolderURL,
-            baseName: "\(formatter.string(from: Date())) DuoRec - \(String(localized: "recording.raw_tracks_filename"))",
+            baseName: "\(formatter.string(from: Date())) DuoRec - \(String(localized: "recording.raw_tracks_filename", bundle: InterfaceLanguage.bundle))",
             extension: rawURL.pathExtension
         )
         try await AudioRecordingFile.preserve(rawURL, to: destination)
@@ -725,13 +725,13 @@ final class RecorderModel: ObservableObject {
 
     private func userFacingMessage(for error: Error) -> String {
         if ScreenRecordingAccess.isPermissionDenial(error) {
-            return String(localized: "error.permission.screen_denied")
+            return String(localized: "error.permission.screen_denied", bundle: InterfaceLanguage.bundle)
         }
         if let recorderError = error as? RecorderError {
             return recorderError.localizedDescription
         }
         return String(
-            format: String(localized: "error.retry_after_permission_change"),
+            format: String(localized: "error.retry_after_permission_change", bundle: InterfaceLanguage.bundle),
             error.localizedDescription
         )
     }
@@ -746,9 +746,9 @@ private enum RecorderError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .permission(let message): message
-        case .noDisplay: String(localized: "error.no_display")
-        case .outputFolder: String(localized: "error.output_folder")
-        case .outputFolderAccess: String(localized: "error.output_folder_access")
+        case .noDisplay: String(localized: "error.no_display", bundle: InterfaceLanguage.bundle)
+        case .outputFolder: String(localized: "error.output_folder", bundle: InterfaceLanguage.bundle)
+        case .outputFolderAccess: String(localized: "error.output_folder_access", bundle: InterfaceLanguage.bundle)
         }
     }
 }

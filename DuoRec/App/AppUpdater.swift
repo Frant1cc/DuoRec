@@ -39,7 +39,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         guard let recorder, !recorder.isBusy else {
             throw NSError(domain: "frant1c.duorec.updates", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: String(localized: "updates.busy")
+                NSLocalizedDescriptionKey: String(localized: "updates.busy", bundle: InterfaceLanguage.bundle)
             ])
         }
         // Automatic checks need the same synchronous reservation as manual ones.

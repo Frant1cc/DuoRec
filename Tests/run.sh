@@ -15,7 +15,7 @@ compile_check() {
   shift
   xcrun swiftc -swift-version 5 -parse-as-library \
     -module-cache-path "$output/ModuleCache.noindex" \
-    "$@" "Tests/$check.swift" -o "$output/$check"
+    DuoRec/App/InterfaceLanguage.swift "$@" "Tests/$check.swift" -o "$output/$check"
 }
 
 compile_transcription_check() {

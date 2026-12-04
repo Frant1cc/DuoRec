@@ -199,10 +199,10 @@ enum RecordingLibrary {
 
         var errorDescription: String? {
             switch self {
-            case .invalidName: String(localized: "recordings.rename.invalid")
-            case .nameInUse: String(localized: "recordings.rename.name_in_use")
-            case .changed: String(localized: "recordings.rename.changed")
-            case .restoreFailed: String(localized: "recordings.rename.restore_failed")
+            case .invalidName: String(localized: "recordings.rename.invalid", bundle: InterfaceLanguage.bundle)
+            case .nameInUse: String(localized: "recordings.rename.name_in_use", bundle: InterfaceLanguage.bundle)
+            case .changed: String(localized: "recordings.rename.changed", bundle: InterfaceLanguage.bundle)
+            case .restoreFailed: String(localized: "recordings.rename.restore_failed", bundle: InterfaceLanguage.bundle)
             }
         }
     }

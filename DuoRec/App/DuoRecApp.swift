@@ -5,10 +5,12 @@ struct DuoRecApp: App {
     @NSApplicationDelegateAdaptor(RecorderApplicationDelegate.self) private var appDelegate
     @StateObject private var recorder = RecorderModel()
     @StateObject private var updater = AppUpdater()
+    @State private var interfaceLanguage = InterfaceLanguage.selected
 
     var body: some Scene {
         WindowGroup("DuoRec") {
             ContentView()
+                .environment(\.locale, interfaceLanguage.locale)
                 .environmentObject(recorder)
                 .environmentObject(updater)
                 .onAppear {
@@ -21,17 +23,20 @@ struct DuoRecApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesButton(updater: updater, recorder: recorder)
+                    .environment(\.locale, interfaceLanguage.locale)
             }
         }
 
         Settings {
-            RecorderSettingsView()
+            RecorderSettingsView(interfaceLanguage: $interfaceLanguage)
+                .environment(\.locale, interfaceLanguage.locale)
                 .environmentObject(recorder)
                 .environmentObject(updater)
         }
 
         MenuBarExtra {
             MenuBarRecorderView()
+                .environment(\.locale, interfaceLanguage.locale)
                 .environmentObject(recorder)
                 .environmentObject(updater)
                 .onAppear {
@@ -39,6 +44,7 @@ struct DuoRecApp: App {
                     updater.attach(to: recorder)
                 }
         } label: {
+            let bundle = InterfaceLanguage.bundle(for: interfaceLanguage.locale)
             if recorder.isRecording {
                 Label {
                     Text(recorder.formattedElapsedTime)
@@ -50,16 +56,16 @@ struct DuoRecApp: App {
                 .foregroundStyle(.red)
                 .accessibilityLabel(
                     String(
-                        format: String(localized: "menu.recording_accessibility"),
+                        format: String(localized: "menu.recording_accessibility", bundle: bundle),
                         recorder.formattedElapsedTime
                     )
                 )
             } else if recorder.isPreparing || recorder.isFinishing {
                 Image(systemName: "hourglass")
-                    .accessibilityLabel(recorder.statusText)
+                    .accessibilityLabel(recorder.statusText(bundle: bundle))
             } else {
                 Image(nsImage: MenuBarArtwork.ready)
-                    .accessibilityLabel(String(localized: "menu.ready_accessibility"))
+                    .accessibilityLabel(String(localized: "menu.ready_accessibility", bundle: bundle))
             }
         }
         .menuBarExtraStyle(.window)
@@ -104,14 +110,16 @@ final class RecorderApplicationDelegate: NSObject, NSApplicationDelegate {
 private struct MenuBarRecorderView: View {
     @EnvironmentObject private var recorder: RecorderModel
     @EnvironmentObject private var updater: AppUpdater
+    @Environment(\.locale) private var locale
 
     var body: some View {
+        let bundle = InterfaceLanguage.bundle(for: locale)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("DuoRec")
                         .font(.headline)
-                    Text(recorder.isRecording ? recorder.formattedElapsedTime : recorder.statusText)
+                    Text(recorder.isRecording ? recorder.formattedElapsedTime : recorder.statusText(bundle: bundle))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(recorder.isRecording ? .red : .secondary)
                 }
@@ -126,7 +134,7 @@ private struct MenuBarRecorderView: View {
                 MiniLevel(icon: "mic", level: recorder.microphoneLevel)
             }
 
-            Button(recorder.primaryActionTitle) {
+            Button(recorder.primaryActionTitle(bundle: bundle)) {
                 Task {
                     if recorder.isRecording {
                         await recorder.stopRecording()
@@ -162,7 +170,7 @@ struct CheckForUpdatesButton: View {
     var body: some View {
         Button("updates.check") { updater.checkForUpdates() }
             .disabled(!updater.canCheckForUpdates || !recorder.canCheckForUpdates)
-            .help(String(localized: "updates.help"))
+            .help("updates.help")
     }
 }
 

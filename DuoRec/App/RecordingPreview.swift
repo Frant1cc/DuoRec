@@ -69,7 +69,7 @@ final class RecordingPreview {
         let item = player.currentItem
         if item?.status == .failed || player.status == .failed {
             error = (item?.error ?? player.error)?.localizedDescription
-                ?? String(localized: "recordings.playback.error")
+                ?? String(localized: "recordings.playback.error", bundle: InterfaceLanguage.bundle)
             stop()
             return
         }

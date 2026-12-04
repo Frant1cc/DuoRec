@@ -40,12 +40,12 @@ nonisolated enum WhisperError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .modelMissing: String(localized: "whisper.error.model_missing")
-        case .invalidModel: String(localized: "whisper.error.invalid_model")
-        case .downloadFailed: String(localized: "whisper.error.download_failed")
-        case .unreadableAudio: String(localized: "transcription.error.unreadable_file")
-        case .modelLoadFailed: String(localized: "whisper.error.load_failed")
-        case .recognitionFailed: String(localized: "whisper.error.recognition_failed")
+        case .modelMissing: String(localized: "whisper.error.model_missing", bundle: InterfaceLanguage.bundle)
+        case .invalidModel: String(localized: "whisper.error.invalid_model", bundle: InterfaceLanguage.bundle)
+        case .downloadFailed: String(localized: "whisper.error.download_failed", bundle: InterfaceLanguage.bundle)
+        case .unreadableAudio: String(localized: "transcription.error.unreadable_file", bundle: InterfaceLanguage.bundle)
+        case .modelLoadFailed: String(localized: "whisper.error.load_failed", bundle: InterfaceLanguage.bundle)
+        case .recognitionFailed: String(localized: "whisper.error.recognition_failed", bundle: InterfaceLanguage.bundle)
         }
     }
 }
@@ -57,10 +57,10 @@ nonisolated enum WhisperModelValidationError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .sizeMismatch(let expected, let actual):
-            String(format: String(localized: "whisper.error.size_mismatch"),
+            String(format: String(localized: "whisper.error.size_mismatch", bundle: InterfaceLanguage.bundle),
                    ByteCountFormatter.string(fromByteCount: actual, countStyle: .file),
                    ByteCountFormatter.string(fromByteCount: expected, countStyle: .file))
-        case .checksumMismatch: String(localized: "whisper.error.checksum_mismatch")
+        case .checksumMismatch: String(localized: "whisper.error.checksum_mismatch", bundle: InterfaceLanguage.bundle)
         }
     }
 }

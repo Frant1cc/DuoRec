@@ -48,8 +48,8 @@ final class TranscriptionModel: ObservableObject {
     func chooseFile(outputFolderURL: URL) {
         guard !isWorking else { return }
         let panel = NSOpenPanel()
-        panel.title = String(localized: "transcription.file_picker.title")
-        panel.prompt = String(localized: "transcription.file_picker.choose")
+        panel.title = String(localized: "transcription.file_picker.title", bundle: InterfaceLanguage.bundle)
+        panel.prompt = String(localized: "transcription.file_picker.choose", bundle: InterfaceLanguage.bundle)
         panel.allowedContentTypes = [.audio, .movie]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
@@ -112,7 +112,7 @@ final class TranscriptionModel: ObservableObject {
                 progress = 1
                 phase = .finished
                 let hasSpeech = usesSourceTimeline ? !segments.isEmpty : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if !hasSpeech { errorMessage = String(localized: "transcription.error.no_speech") }
+                if !hasSpeech { errorMessage = String(localized: "transcription.error.no_speech", bundle: InterfaceLanguage.bundle) }
             } catch {
                 guard documentID == currentGeneration, !Task.isCancelled else { return }
                 phase = .failed

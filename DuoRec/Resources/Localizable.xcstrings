@@ -723,6 +723,18 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在访达中显示最近的录音" } }
       }
     },
+    "settings.interface_language" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Interface Language" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "界面语言" } }
+      }
+    },
+    "settings.language.system" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "System Language" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "跟随系统" } }
+      }
+    },
     "settings.microphone" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Microphone" } },

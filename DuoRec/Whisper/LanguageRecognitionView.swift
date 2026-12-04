@@ -140,7 +140,7 @@ struct LanguageRecognitionView: View {
         guard !models.isTransferring, !models.isReady, !transcription.isWorking else { return }
         let model = models.selectedModel
         let panel = NSOpenPanel()
-        panel.title = String(localized: "whisper.import_model")
+        panel.title = String(localized: "whisper.import_model", bundle: InterfaceLanguage.bundle)
         panel.message = model.fileName
         panel.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
         panel.allowsMultipleSelection = false

@@ -54,6 +54,8 @@ You can also [build from the command line](docs/DEVELOPMENT.md#使用命令行) 
 
 </details>
 
+To change the app language, open **DuoRec > Settings** (⌘,) and choose **System Language**, **English**, or **简体中文** under **Interface Language**. The DuoRec interface updates immediately.
+
 ## Record in three steps
 
 1. **Grant access** — Allow screen and system audio recording and microphone access when prompted. If macOS asks you to restart the app, quit it completely and reopen it.

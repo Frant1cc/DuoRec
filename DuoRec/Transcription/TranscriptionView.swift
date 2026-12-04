@@ -3,6 +3,7 @@ import SwiftUI
 
 struct TranscriptionView: View {
     @EnvironmentObject private var recorder: RecorderModel
+    @Environment(\.locale) private var locale
     @ObservedObject var model: TranscriptionModel
     @ObservedObject var models: WhisperModelStore
     @State private var selectedText = ""
@@ -150,6 +151,12 @@ struct TranscriptionView: View {
             selectedText = ""
             copyFeedback = nil
         }
+        .onChange(of: locale) { _, _ in
+            if model.usesSourceTimeline {
+                selectedText = ""
+                copyFeedback = nil
+            }
+        }
         .task(id: copyFeedback?.id) {
             guard copyFeedback != nil else { return }
             do {
@@ -170,12 +177,13 @@ struct TranscriptionView: View {
     }
 
     private var filteredTimelineText: String {
-        TranscriptTimeline.grouped(model.segments)
+        let bundle = InterfaceLanguage.bundle(for: locale)
+        let systemAudio = String(localized: "source.system_audio", bundle: bundle)
+        let microphone = String(localized: "source.microphone", bundle: bundle)
+        return TranscriptTimeline.grouped(model.segments)
             .filter { model.filter.includes($0.source) }
             .map { segment in
-                let sourceName = segment.source == .system
-                    ? String(localized: "source.system_audio")
-                    : String(localized: "source.microphone")
+                let sourceName = segment.source == .system ? systemAudio : microphone
                 let seconds = max(0, Int(segment.startTime))
                 let time = seconds >= 3_600
                     ? String(format: "%02d:%02d:%02d", seconds / 3_600, (seconds % 3_600) / 60, seconds % 60)
