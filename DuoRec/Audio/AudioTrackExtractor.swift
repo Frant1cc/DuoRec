@@ -9,12 +9,29 @@ enum AudioTrackExtractor {
         let source: AudioSource
         let track: AVAssetTrack
     }
-    struct Track {
+    struct Track: Sendable {
         let source: AudioSource
         let url: URL
+        let trackID: CMPersistentTrackID?
         let startTime: TimeInterval
         let firstMediaTime: TimeInterval
         let duration: TimeInterval
+
+        init(
+            source: AudioSource,
+            url: URL,
+            trackID: CMPersistentTrackID? = nil,
+            startTime: TimeInterval,
+            firstMediaTime: TimeInterval,
+            duration: TimeInterval
+        ) {
+            self.source = source
+            self.url = url
+            self.trackID = trackID
+            self.startTime = startTime
+            self.firstMediaTime = firstMediaTime
+            self.duration = duration
+        }
     }
 
     nonisolated static func companionURL(for mixedRecordingURL: URL) -> URL {
@@ -51,6 +68,31 @@ enum AudioTrackExtractor {
             }
         }
         return []
+    }
+
+    static func transcriptionTracks(in sourceURL: URL) async throws -> [Track] {
+        let asset = AVURLAsset(url: sourceURL)
+        let sources = try await sourceTracks(in: sourceURL, asset: asset)
+        guard !sources.isEmpty else { throw AudioWriterError.missingTrack }
+
+        var tracks: [Track] = []
+        for sourceTrack in sources {
+            let track = sourceTrack.track
+            let timeRange = try await track.load(.timeRange)
+            guard timeRange.duration.isNumeric, timeRange.duration.seconds > 0 else { continue }
+            let segments = try await track.load(.segments)
+            let firstMediaTime = segments.first(where: { !$0.isEmpty })?
+                .timeMapping.target.start.seconds ?? timeRange.start.seconds
+            tracks.append(Track(
+                source: sourceTrack.source,
+                url: sourceURL,
+                trackID: track.trackID,
+                startTime: timeRange.start.seconds,
+                firstMediaTime: firstMediaTime,
+                duration: timeRange.duration.seconds
+            ))
+        }
+        return tracks
     }
 
     static func extractTracks(in sourceURL: URL, to directoryURL: URL) async throws -> [Track] {

@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreMedia
 import Foundation
 
 private actor RecognitionProbe: WhisperRecognizing {
@@ -22,6 +24,31 @@ private actor RecognitionProbe: WhisperRecognizing {
     }
 
     func complete(_ pieces: [WhisperPiece]) { pending.removeFirst().resume(returning: pieces) }
+}
+
+private actor BatchRecognitionProbe: WhisperRecognizing {
+    private(set) var batchCalls: [[WhisperAudioInput]] = []
+
+    func transcribe(url: URL, modelURL: URL,
+                    cancellation: WhisperCancellation,
+                    progress: @escaping @Sendable (Double) -> Void) async throws -> [WhisperPiece] {
+        fatalError("Dual-track transcription must use the batched API to reuse the loaded model")
+    }
+
+    func transcribe(inputs: [WhisperAudioInput], modelURL: URL,
+                    cancellation: WhisperCancellation,
+                    progress: @escaping @Sendable (Int, Double) -> Void,
+                    onTrackComplete: @escaping @Sendable (Int, [WhisperPiece]) async -> Void) async throws -> [[WhisperPiece]] {
+        batchCalls.append(inputs)
+        var results: [[WhisperPiece]] = []
+        for (index, _) in inputs.enumerated() {
+            progress(index, 1)
+            let pieces = [WhisperPiece(start: Double(index), end: Double(index) + 0.5, text: "track-\(index)")]
+            results.append(pieces)
+            await onTrackComplete(index, pieces)
+        }
+        return results
+    }
 }
 
 @main
@@ -112,9 +139,9 @@ struct WhisperChecks {
         let dualProbe = RecognitionProbe()
         var dualArrivals = dualProbe.arrivals.makeAsyncIterator()
         let dual = TranscriptionModel(models: store, engine: dualProbe,
-                                      sourceResolver: { $0 }, trackExtractor: { _, _ in
-            [.init(source: .system, url: audio, startTime: 0, firstMediaTime: 0, duration: 20),
-             .init(source: .microphone, url: audio, startTime: 10, firstMediaTime: 10, duration: 60)]
+                                      sourceResolver: { $0 }, trackExtractor: { _ in
+            [.init(source: .system, url: audio, trackID: 2, startTime: 0, firstMediaTime: 0, duration: 20),
+             .init(source: .microphone, url: audio, trackID: 3, startTime: 10, firstMediaTime: 10, duration: 60)]
         })
         let dualTask = dual.transcribe(url: audio, outputFolderURL: root)!
         let systemCall = await dualArrivals.next()!
@@ -135,7 +162,20 @@ struct WhisperChecks {
         await dualProbe.complete([]) // A silent second track must still finish the job.
         await dualTask.value
         precondition(dual.progress == 1 && dual.phase == .finished && dual.segments.count == 1)
-        print("PASS: duration-weighted total progress, track transition, stale callbacks and silent-track completion")
+
+        // Verify dual-track transcription dispatches one batched call with trackIDs so the model loads once.
+        let batchProbe = BatchRecognitionProbe()
+        let batched = TranscriptionModel(models: store, engine: batchProbe,
+                                         sourceResolver: { $0 }, trackExtractor: { _ in
+            [.init(source: .system, url: audio, trackID: 2, startTime: 0, firstMediaTime: 0, duration: 20),
+             .init(source: .microphone, url: audio, trackID: 3, startTime: 5, firstMediaTime: 5, duration: 20)]
+        })
+        await batched.transcribe(url: audio, outputFolderURL: root)!.value
+        let calls = await batchProbe.batchCalls
+        precondition(calls.count == 1 && calls[0].map(\.trackID) == [2, 3],
+                     "Dual-track transcription did not reuse one batched inference call with track IDs")
+        precondition(batched.phase == .finished && batched.segments.count == 2)
+        print("PASS: duration-weighted total progress, track transition, stale callbacks, batched trackID reuse and silent-track completion")
 
         store.remove(.small)
         precondition(!store.isReady)
@@ -155,7 +195,110 @@ struct WhisperChecks {
         precondition(WhisperDownloader.savedBytes(at: failedDownload) == WhisperModel.small.byteCount)
         precondition(store.pausedDownloads[.small] == WhisperModel.small.byteCount)
         store.discardPartial(.small)
+        try await checkDirectTrackDecoding(in: root)
         print("PASS: Whisper cache verification, import failure cleanup, preferences, missing model, inference cancellation and stale-result isolation")
+    }
+
+    static func checkDirectTrackDecoding(in root: URL) async throws {
+        func toneBuffer(index: Int, channels: Int, frequency: Double) -> CMSampleBuffer {
+            let frames = 480
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: UInt32(channels * 4), mFramesPerPacket: 1,
+                mBytesPerFrame: UInt32(channels * 4), mChannelsPerFrame: UInt32(channels),
+                mBitsPerChannel: 32, mReserved: 0
+            )
+            var format: CMAudioFormatDescription?
+            precondition(CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
+                magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format
+            ) == noErr)
+            let values = (0..<(frames * channels)).map { i in
+                Float(sin(Double(index * frames + i / channels) * 2 * .pi * frequency / 48_000)) * 0.1
+            }
+            var block: CMBlockBuffer?
+            precondition(CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: values.count * 4,
+                blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+                dataLength: values.count * 4, flags: 0, blockBufferOut: &block
+            ) == noErr)
+            values.withUnsafeBytes { bytes in
+                precondition(CMBlockBufferReplaceDataBytes(
+                    with: bytes.baseAddress!, blockBuffer: block!, offsetIntoDestination: 0, dataLength: bytes.count
+                ) == noErr)
+            }
+            var buffer: CMSampleBuffer?
+            precondition(CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault, dataBuffer: block!, formatDescription: format!,
+                sampleCount: frames, presentationTimeStamp: CMTime(value: Int64(index * frames), timescale: 48_000),
+                packetDescriptions: nil, sampleBufferOut: &buffer
+            ) == noErr)
+            return buffer!
+        }
+
+        let raw = root.appendingPathComponent("direct-raw.mov")
+        let mp4 = root.appendingPathComponent("direct.mp4")
+        let writer = try DualTrackAudioWriter(outputURL: raw)
+        for index in 0..<120 {
+            try writer.append(toneBuffer(index: index, channels: 2, frequency: 440), source: .system)
+            if index >= 40 {
+                try writer.append(toneBuffer(index: index, channels: 1, frequency: 880), source: .microphone)
+            }
+        }
+        _ = try await writer.finish()
+        try await AudioRecordingFile.save(raw, to: mp4)
+
+        let tracks = try await AudioTrackExtractor.transcriptionTracks(in: mp4)
+        precondition(tracks.count == 2 && tracks.map(\.source) == [.system, .microphone])
+        precondition(tracks.allSatisfy { $0.url == mp4 && $0.trackID != nil })
+
+        for (index, track) in tracks.enumerated() {
+            let pcmURL = root.appendingPathComponent("direct-track-\(index).pcm")
+            try await WhisperTranscriber.decodeAudio(mp4, trackID: track.trackID, to: pcmURL, cancellation: WhisperCancellation())
+            let data = try Data(contentsOf: pcmURL)
+            let count = data.count / MemoryLayout<Float>.size
+            let expectedMinSamples = Int((track.duration - 0.15) * Double(WhisperAudioChunks.sampleRate))
+            precondition(count >= expectedMinSamples, "Decoded PCM shorter than expected track duration")
+            var sine = [0.0, 0.0]
+            var cosine = [0.0, 0.0]
+            data.withUnsafeBytes { rawBytes in
+                let samples = rawBytes.bindMemory(to: Float.self)
+                for frame in 0..<count {
+                    let sample = Double(samples[frame])
+                    for (freqIndex, frequency) in [440.0, 880.0].enumerated() {
+                        let phase = Double(frame) * 2 * .pi * frequency / Double(WhisperAudioChunks.sampleRate)
+                        sine[freqIndex] += sample * sin(phase)
+                        cosine[freqIndex] += sample * cos(phase)
+                    }
+                }
+            }
+            let amplitudes = (0..<2).map { 2 * hypot(sine[$0], cosine[$0]) / Double(count) }
+            precondition(amplitudes[index] > 0.03 && amplitudes[1 - index] < 0.005,
+                         "Direct trackID decoding leaked audio across tracks")
+        }
+
+        // Silent dual-track batch must complete without loading a model at all.
+        let silentRaw = root.appendingPathComponent("silent-raw.mov")
+        let silentMP4 = root.appendingPathComponent("silent.mp4")
+        let silentWriter = try DualTrackAudioWriter(outputURL: silentRaw)
+        for index in 0..<60 {
+            try silentWriter.append(toneBuffer(index: index, channels: 2, frequency: 0), source: .system)
+            try silentWriter.append(toneBuffer(index: index, channels: 1, frequency: 0), source: .microphone)
+        }
+        _ = try await silentWriter.finish()
+        try await AudioRecordingFile.save(silentRaw, to: silentMP4)
+        let silentTracks = try await AudioTrackExtractor.transcriptionTracks(in: silentMP4)
+        let silentInputs = silentTracks.map { WhisperAudioInput(url: $0.url, trackID: $0.trackID) }
+        let silentResults = try await WhisperTranscriber().transcribe(
+            inputs: silentInputs,
+            modelURL: root.appendingPathComponent("nonexistent-model.bin"),
+            cancellation: WhisperCancellation(),
+            progress: { _, _ in },
+            onTrackComplete: { _, _ in }
+        )
+        precondition(silentResults.count == 2 && silentResults.allSatisfy(\.isEmpty))
+        print("PASS: direct trackID PCM decoding isolates sources, respects late-starting tracks and skips model loading on silent dual tracks")
     }
 
     static func checkSimplifiedChinese() {

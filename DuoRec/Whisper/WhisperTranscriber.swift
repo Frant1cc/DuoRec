@@ -93,10 +93,44 @@ nonisolated private final class WhisperCallbacks {
     }
 }
 
+nonisolated struct WhisperAudioInput: Sendable {
+    let url: URL
+    let trackID: CMPersistentTrackID?
+
+    init(url: URL, trackID: CMPersistentTrackID? = nil) {
+        self.url = url
+        self.trackID = trackID
+    }
+}
+
 protocol WhisperRecognizing: Sendable {
     func transcribe(url: URL, modelURL: URL,
                     cancellation: WhisperCancellation,
                     progress: @escaping @Sendable (Double) -> Void) async throws -> [WhisperPiece]
+
+    func transcribe(inputs: [WhisperAudioInput], modelURL: URL,
+                    cancellation: WhisperCancellation,
+                    progress: @escaping @Sendable (Int, Double) -> Void,
+                    onTrackComplete: @escaping @Sendable (Int, [WhisperPiece]) async -> Void) async throws -> [[WhisperPiece]]
+}
+
+extension WhisperRecognizing {
+    func transcribe(inputs: [WhisperAudioInput], modelURL: URL,
+                    cancellation: WhisperCancellation,
+                    progress: @escaping @Sendable (Int, Double) -> Void,
+                    onTrackComplete: @escaping @Sendable (Int, [WhisperPiece]) async -> Void) async throws -> [[WhisperPiece]] {
+        var results: [[WhisperPiece]] = []
+        results.reserveCapacity(inputs.count)
+        for (index, input) in inputs.enumerated() {
+            try cancellation.check()
+            let pieces = try await transcribe(url: input.url, modelURL: modelURL, cancellation: cancellation) { fraction in
+                progress(index, fraction)
+            }
+            results.append(pieces)
+            await onTrackComplete(index, pieces)
+        }
+        return results
+    }
 }
 
 // An actor serializes inference, including a cancelled job that is still unwinding.
@@ -105,10 +139,52 @@ actor WhisperTranscriber: WhisperRecognizing {
     func transcribe(url: URL, modelURL: URL,
                     cancellation: WhisperCancellation,
                     progress: @escaping @Sendable (Double) -> Void) async throws -> [WhisperPiece] {
+        let results = try await transcribe(
+            inputs: [WhisperAudioInput(url: url)],
+            modelURL: modelURL,
+            cancellation: cancellation,
+            progress: { _, fraction in progress(fraction) },
+            onTrackComplete: { _, _ in }
+        )
+        return results.first ?? []
+    }
+
+    func transcribe(inputs: [WhisperAudioInput], modelURL: URL,
+                    cancellation: WhisperCancellation,
+                    progress: @escaping @Sendable (Int, Double) -> Void,
+                    onTrackComplete: @escaping @Sendable (Int, [WhisperPiece]) async -> Void) async throws -> [[WhisperPiece]] {
+        try cancellation.check()
+        var context: OpaquePointer?
+        defer { if let context { whisper_free(context) } }
+
+        var results: [[WhisperPiece]] = []
+        results.reserveCapacity(inputs.count)
+        for (index, input) in inputs.enumerated() {
+            try cancellation.check()
+            let pieces = try await transcribeInput(
+                input,
+                modelURL: modelURL,
+                context: &context,
+                cancellation: cancellation,
+                progress: { fraction in progress(index, fraction) }
+            )
+            results.append(pieces)
+            await onTrackComplete(index, pieces)
+        }
+        return results
+    }
+
+    private func transcribeInput(
+        _ input: WhisperAudioInput,
+        modelURL: URL,
+        context: inout OpaquePointer?,
+        cancellation: WhisperCancellation,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [WhisperPiece] {
         try cancellation.check()
         let pcmURL = FileManager.default.temporaryDirectory.appendingPathComponent("DuoRec-Whisper-\(UUID()).pcm")
         defer { try? FileManager.default.removeItem(at: pcmURL) }
-        try await decodeAudio(url, to: pcmURL, cancellation: cancellation)
+        try await Self.decodeAudio(input.url, trackID: input.trackID, to: pcmURL, cancellation: cancellation)
         try cancellation.check()
 
         // Map PCM from disk so long recordings do not require a second full RAM copy.
@@ -122,20 +198,14 @@ actor WhisperTranscriber: WhisperRecognizing {
         }
         guard let firstRange else { progress(1); return [] }
 
-        var contextParams = whisper_context_default_params()
-        #if arch(arm64)
-        contextParams.use_gpu = true
-        #else
-        contextParams.use_gpu = false
-        #endif
-        var context = modelURL.path.withCString { whisper_init_from_file_with_params($0, contextParams) }
-        // Some machines cannot initialize Metal. Retrying on CPU still uses Whisper.
-        if context == nil, contextParams.use_gpu, !cancellation.isCancelled {
-            contextParams.use_gpu = false
-            context = modelURL.path.withCString { whisper_init_from_file_with_params($0, contextParams) }
+        let loadedContext: OpaquePointer
+        if let existing = context {
+            loadedContext = existing
+        } else {
+            let created = try loadContext(from: modelURL, cancellation: cancellation)
+            context = created
+            loadedContext = created
         }
-        guard let context else { try cancellation.check(); throw WhisperError.modelLoadFailed }
-        defer { whisper_free(context) }
         try cancellation.check()
 
         return try pcm.withUnsafeBytes { bytes in
@@ -151,21 +221,21 @@ actor WhisperTranscriber: WhisperRecognizing {
                 var params = Self.transcriptionParameters()
                 Self.setCallbacks(&params, pointer: Unmanaged.passUnretained(callbacks).toOpaque())
                 let status = withExtendedLifetime(callbacks) {
-                    whisper_full(context, params, samples.baseAddress!.advanced(by: range.lowerBound), Int32(range.count))
+                    whisper_full(loadedContext, params, samples.baseAddress!.advanced(by: range.lowerBound), Int32(range.count))
                 }
                 try cancellation.check()
                 guard status == 0 else { throw WhisperError.recognitionFailed }
                 let offset = Double(range.lowerBound) / Double(WhisperAudioChunks.sampleRate)
                 let duration = Double(range.count) / Double(WhisperAudioChunks.sampleRate)
-                let languageCode = whisper_lang_str(whisper_full_lang_id(context)).map { String(cString: $0) } ?? ""
+                let languageCode = whisper_lang_str(whisper_full_lang_id(loadedContext)).map { String(cString: $0) } ?? ""
                 // whisper_full replaces its results on each call. Read them
                 // before processing the next chunk and restore track-relative time.
-                for index in 0..<whisper_full_n_segments(context) {
-                    guard let string = whisper_full_get_segment_text(context, index) else { continue }
+                for index in 0..<whisper_full_n_segments(loadedContext) {
+                    guard let string = whisper_full_get_segment_text(loadedContext, index) else { continue }
                     let text = WhisperTranscriptText.normalized(String(cString: string), languageCode: languageCode)
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                    let t0 = min(duration, max(0, Double(whisper_full_get_segment_t0(context, index)) / 100))
-                    let t1 = min(duration, max(t0, Double(whisper_full_get_segment_t1(context, index)) / 100))
+                    let t0 = min(duration, max(0, Double(whisper_full_get_segment_t0(loadedContext, index)) / 100))
+                    let t1 = min(duration, max(t0, Double(whisper_full_get_segment_t1(loadedContext, index)) / 100))
                     pieces.append(WhisperPiece(start: offset + t0, end: offset + t1, text: text))
                 }
                 progress(Double(range.upperBound) / Double(sampleCount))
@@ -174,6 +244,23 @@ actor WhisperTranscriber: WhisperRecognizing {
             progress(1)
             return pieces
         }
+    }
+
+    private func loadContext(from modelURL: URL, cancellation: WhisperCancellation) throws -> OpaquePointer {
+        var contextParams = whisper_context_default_params()
+        #if arch(arm64)
+        contextParams.use_gpu = true
+        #else
+        contextParams.use_gpu = false
+        #endif
+        var context = modelURL.path.withCString { whisper_init_from_file_with_params($0, contextParams) }
+        // Some machines cannot initialize Metal. Retrying on CPU still uses Whisper.
+        if context == nil, contextParams.use_gpu, !cancellation.isCancelled {
+            contextParams.use_gpu = false
+            context = modelURL.path.withCString { whisper_init_from_file_with_params($0, contextParams) }
+        }
+        guard let context else { try cancellation.check(); throw WhisperError.modelLoadFailed }
+        return context
     }
 
     nonisolated static func transcriptionParameters() -> whisper_full_params {
@@ -213,13 +300,27 @@ actor WhisperTranscriber: WhisperRecognizing {
         params.progress_callback_user_data = pointer
     }
 
-    private func decodeAudio(_ url: URL, to destination: URL, cancellation: WhisperCancellation) async throws {
+    nonisolated static func decodeAudio(
+        _ url: URL,
+        trackID: CMPersistentTrackID? = nil,
+        to destination: URL,
+        cancellation: WhisperCancellation
+    ) async throws {
         let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
-            throw WhisperError.unreadableAudio
+        let track: AVAssetTrack?
+        if let trackID {
+            track = try await asset.loadTrack(withTrackID: trackID)
+        } else {
+            track = try await asset.loadTracks(withMediaType: .audio).first
         }
+        guard let track else { throw WhisperError.unreadableAudio }
         try cancellation.check()
         let reader = try AVAssetReader(asset: asset)
+        if trackID != nil {
+            // Read the chosen source track's own time range so late-starting
+            // tracks stay aligned with track.startTime without re-encoding.
+            reader.timeRange = try await track.load(.timeRange)
+        }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 16_000,
@@ -240,8 +341,13 @@ actor WhisperTranscriber: WhisperRecognizing {
         while let buffer = output.copyNextSampleBuffer() {
             try cancellation.check()
             try autoreleasepool {
-                guard let block = CMSampleBufferGetDataBuffer(buffer) else { throw WhisperError.unreadableAudio }
-                var data = Data(count: CMBlockBufferGetDataLength(block))
+                guard let block = CMSampleBufferGetDataBuffer(buffer) else {
+                    if CMSampleBufferGetNumSamples(buffer) == 0 { return }
+                    throw WhisperError.unreadableAudio
+                }
+                let length = CMBlockBufferGetDataLength(block)
+                guard length > 0 else { return }
+                var data = Data(count: length)
                 let status = data.withUnsafeMutableBytes { bytes in
                     CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: bytes.baseAddress!)
                 }

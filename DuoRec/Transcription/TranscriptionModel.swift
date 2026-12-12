@@ -26,17 +26,17 @@ final class TranscriptionModel: ObservableObject {
     private let engine: any WhisperRecognizing
     private var cancellation = WhisperCancellation()
     private var activeModel: WhisperModel?
-    private var trackID = UUID()
+    private var activeTrackIndex = 0
     @Published private(set) var progress: Double = 0
     @Published private(set) var runningModelName: String?
     @Published private(set) var documentID = UUID()
     private let sourceResolver: (URL) async throws -> URL?
-    private let trackExtractor: (URL, URL) async throws -> [AudioTrackExtractor.Track]
+    private let trackExtractor: (URL) async throws -> [AudioTrackExtractor.Track]
 
     init(models: WhisperModelStore? = nil,
          engine: (any WhisperRecognizing)? = nil,
          sourceResolver: @escaping (URL) async throws -> URL? = AudioTrackExtractor.transcriptionSourceURL,
-         trackExtractor: @escaping (URL, URL) async throws -> [AudioTrackExtractor.Track] = AudioTrackExtractor.extractTracks) {
+         trackExtractor: @escaping (URL) async throws -> [AudioTrackExtractor.Track] = AudioTrackExtractor.transcriptionTracks) {
         self.models = models ?? WhisperModelStore()
         self.engine = engine ?? WhisperTranscriber()
         self.sourceResolver = sourceResolver
@@ -128,11 +128,7 @@ final class TranscriptionModel: ObservableObject {
 
     private func transcribeDualTrackFile(_ url: URL, generation currentGeneration: UUID) async throws {
         try requireCurrentGeneration(currentGeneration)
-        let temporaryFolder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DuoRec-Transcription-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: temporaryFolder) }
-
-        let tracks = try await trackExtractor(url, temporaryFolder)
+        let tracks = try await trackExtractor(url)
         try requireCurrentGeneration(currentGeneration)
         guard !tracks.isEmpty else { throw WhisperError.unreadableAudio }
         let totalDuration = tracks.reduce(0) { $0 + $1.duration }
@@ -140,20 +136,56 @@ final class TranscriptionModel: ObservableObject {
               tracks.allSatisfy({ $0.duration.isFinite && $0.duration > 0 }) else {
             throw WhisperError.unreadableAudio
         }
+        guard let activeModel, models.installed.contains(activeModel) else { throw WhisperError.modelMissing }
+        let modelURL = models.modelURL(for: activeModel)
+
+        var progressRanges: [(start: Double, weight: Double)] = []
+        progressRanges.reserveCapacity(tracks.count)
         var completedDuration = 0.0
         for track in tracks {
-            try requireCurrentGeneration(currentGeneration)
-            _ = try await transcribeAudioFile(
-                track.url,
-                source: track.source,
-                timeOffset: track.startTime,
-                firstMediaTime: track.firstMediaTime,
-                generation: currentGeneration,
-                progressStart: completedDuration / totalDuration,
-                progressWeight: track.duration / totalDuration
-            )
+            progressRanges.append((start: completedDuration / totalDuration, weight: track.duration / totalDuration))
             completedDuration += track.duration
         }
+        let ranges = progressRanges
+        let inputs = tracks.map { WhisperAudioInput(url: $0.url, trackID: $0.trackID) }
+
+        activeTrackIndex = 0
+        phase = .transcribing
+        _ = try await engine.transcribe(
+            inputs: inputs,
+            modelURL: modelURL,
+            cancellation: cancellation,
+            progress: { [weak self] trackIndex, value in
+                Task { @MainActor [weak self] in
+                    guard let self, self.documentID == currentGeneration,
+                          self.activeTrackIndex == trackIndex, self.isWorking else { return }
+                    guard value.isFinite, ranges.indices.contains(trackIndex) else { return }
+                    let range = ranges[trackIndex]
+                    let combined = range.start + range.weight * max(0, min(1, value))
+                    self.progress = max(self.progress, min(1, combined))
+                }
+            },
+            onTrackComplete: { @MainActor [weak self] trackIndex, pieces in
+                guard let self, self.documentID == currentGeneration,
+                      tracks.indices.contains(trackIndex), ranges.indices.contains(trackIndex) else { return }
+                let track = tracks[trackIndex]
+                let collected = pieces.map { piece in
+                    let start = max(track.firstMediaTime, piece.start + track.startTime)
+                    return TranscriptSegment(
+                        source: track.source,
+                        startTime: start,
+                        endTime: max(start, piece.end + track.startTime),
+                        text: piece.text
+                    )
+                }
+                self.segments.append(contentsOf: collected)
+                self.segments.sort { $0.startTime < $1.startTime }
+                let range = ranges[trackIndex]
+                self.progress = max(self.progress, min(1, range.start + range.weight))
+                self.activeTrackIndex = trackIndex + 1
+            }
+        )
+        try requireCurrentGeneration(currentGeneration)
     }
 
     private func transcribeAudioFile(
@@ -168,16 +200,14 @@ final class TranscriptionModel: ObservableObject {
         try requireCurrentGeneration(currentGeneration)
         guard let activeModel, models.installed.contains(activeModel) else { throw WhisperError.modelMissing }
         let modelURL = models.modelURL(for: activeModel)
-        let currentTrackID = UUID()
-        trackID = currentTrackID
+        activeTrackIndex = 0
         phase = .transcribing
         progress = max(progress, progressStart)
         let pieces = try await engine.transcribe(
             url: url, modelURL: modelURL, cancellation: cancellation
         ) { [weak self] value in
             Task { @MainActor [weak self] in
-                guard let self, self.documentID == currentGeneration,
-                      self.trackID == currentTrackID, self.isWorking else { return }
+                guard let self, self.documentID == currentGeneration, self.isWorking else { return }
                 guard value.isFinite else { return }
                 let combined = progressStart + progressWeight * max(0, min(1, value))
                 self.progress = max(self.progress, min(1, combined))

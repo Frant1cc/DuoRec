@@ -242,12 +242,18 @@ func checkRecordingRenames(in folder: URL, mp4: URL, sourceAudio: URL, legacyTra
             in: saved,
             to: root.appendingPathComponent("separated")
         )
-        precondition(separated.count == 2)
+        let directTracks = try await AudioTrackExtractor.transcriptionTracks(in: saved)
+        precondition(separated.count == 2 && directTracks.count == 2)
         precondition(separated[0].source == .system && separated[1].source == .microphone)
+        precondition(directTracks.map(\.source) == [.system, .microphone])
+        precondition(directTracks.allSatisfy { $0.url == saved && $0.trackID != nil })
         for (index, track) in separated.enumerated() {
             try await assertDecodable(track.url, minimumDuration: 1.9)
             let tones = try await toneAmplitudes(in: track.url)
             precondition(tones[index] > 0.03 && tones[1 - index] < 0.005, "Transcription sources are not isolated")
+            precondition(abs(directTracks[index].startTime - track.startTime) < 0.001)
+            precondition(abs(directTracks[index].firstMediaTime - track.firstMediaTime) < 0.001)
+            precondition(abs(directTracks[index].duration - track.duration) < 0.001)
         }
         print("PASS: one saved file plays both sources and isolates labeled transcription tracks")
 
