@@ -23,6 +23,7 @@ compile_transcription_check() {
     -F "$frameworks" -framework whisper -Xlinker -rpath -Xlinker "$frameworks" \
     DuoRec/Audio/*.swift DuoRec/Recording/*.swift \
     DuoRec/Transcription/TranscriptionModel.swift DuoRec/Transcription/TranscriptTimeline.swift \
+    DuoRec/Transcription/TranscriptStore.swift \
     DuoRec/Whisper/Whisper*.swift
 }
 
@@ -41,6 +42,8 @@ compile_check TranscriptSelectionChecks DuoRec/Transcription/TranscriptSelection
 "$output/TranscriptSelectionChecks"
 compile_check TranscriptTimelineChecks DuoRec/Audio/AudioSource.swift DuoRec/Transcription/TranscriptTimeline.swift
 "$output/TranscriptTimelineChecks"
+compile_check TranscriptPersistenceAndExportChecks DuoRec/Audio/AudioSource.swift DuoRec/Transcription/TranscriptTimeline.swift DuoRec/Transcription/TranscriptStore.swift DuoRec/Transcription/TranscriptExporter.swift
+"$output/TranscriptPersistenceAndExportChecks"
 
 compile_check WhisperDownloadChecks DuoRec/Whisper/WhisperDownloader.swift DuoRec/Whisper/WhisperModels.swift
 python3 Tests/check_downloads.py "$output/WhisperDownloadChecks"

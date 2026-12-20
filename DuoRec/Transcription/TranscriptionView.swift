@@ -7,7 +7,7 @@ struct TranscriptionView: View {
     @ObservedObject var model: TranscriptionModel
     @ObservedObject var models: WhisperModelStore
     @State private var selectedText = ""
-    @State private var copyFeedback: CopyFeedback?
+    @State private var feedback: ActionFeedback?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -45,7 +45,7 @@ struct TranscriptionView: View {
                     } else if model.phase == .finished {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
-                        Text("transcription.status.finished")
+                        Text(model.loadedFromCache ? "transcription.status.cached" : "transcription.status.finished")
                     } else if model.phase == .failed {
                         Image(systemName: "exclamationmark.circle")
                             .foregroundStyle(.orange)
@@ -60,6 +60,11 @@ struct TranscriptionView: View {
                     }
                     if model.isWorking {
                         Button("transcription.cancel") { model.cancel() }
+                    } else if model.fileURL != nil, !models.installed.isEmpty {
+                        Button("transcription.retranscribe") {
+                            model.retranscribe(outputFolderURL: recorder.outputFolderURL)
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
                 .font(.callout)
@@ -85,7 +90,7 @@ struct TranscriptionView: View {
                     }
                 } else if model.usesSourceTimeline {
                     TranscriptTextView(
-                        text: .constant(filteredTimelineText),
+                        text: .constant(currentDisplayText),
                         isEditable: false,
                         selectedText: $selectedText,
                         onCopy: reportCopyResult
@@ -112,13 +117,13 @@ struct TranscriptionView: View {
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
 
-            if let copyFeedback {
+            if let feedback {
                 Label(
-                    copyFeedback.succeeded ? "transcription.copied" : "transcription.copy_failed",
-                    systemImage: copyFeedback.succeeded ? "checkmark.circle.fill" : "exclamationmark.circle"
+                    feedback.message,
+                    systemImage: feedback.succeeded ? "checkmark.circle.fill" : "exclamationmark.circle"
                 )
                 .font(.caption)
-                .foregroundStyle(copyFeedback.succeeded ? .green : .orange)
+                .foregroundStyle(feedback.succeeded ? .green : .orange)
             }
         }
         .padding(24)
@@ -135,35 +140,61 @@ struct TranscriptionView: View {
                 .help("transcription.import_help")
                 .disabled(model.isWorking || models.installed.isEmpty)
 
-                Button(action: copySelected) {
+                Menu {
+                    Button("transcription.copy_all", action: copyAll)
+                    Button("transcription.copy_selected", action: copySelected)
+                        .disabled(selectedText.isEmpty)
+                    Divider()
+                    Button("transcription.copy_meeting_prompt", action: copyMeetingPrompt)
+                } label: {
                     Label("transcription.copy", systemImage: "doc.on.doc")
                         .labelStyle(.titleAndIcon)
                 }
-                .help("transcription.copy_help")
-                .disabled(selectedText.isEmpty || model.isWorking)
+                .help("transcription.copy_menu_help")
+                .disabled(!hasExportableContent || model.isWorking)
+
+                Menu {
+                    Button("transcription.export.markdown") { exportTranscript(as: .markdown) }
+                    Button("transcription.export.plain_text") { exportTranscript(as: .plainText) }
+                    Button("transcription.export.srt") { exportTranscript(as: .srt) }
+                } label: {
+                    Label("transcription.export", systemImage: "square.and.arrow.up")
+                        .labelStyle(.titleAndIcon)
+                }
+                .help("transcription.export_help")
+                .disabled(!hasExportableContent || model.isWorking)
             }
         }
         .onChange(of: model.documentID) { _, _ in
             selectedText = ""
-            copyFeedback = nil
+            feedback = nil
         }
         .onChange(of: model.filter) { _, _ in
             selectedText = ""
-            copyFeedback = nil
+            feedback = nil
         }
         .onChange(of: locale) { _, _ in
             if model.usesSourceTimeline {
                 selectedText = ""
-                copyFeedback = nil
+                feedback = nil
             }
         }
-        .task(id: copyFeedback?.id) {
-            guard copyFeedback != nil else { return }
+        .task(id: model.text) {
+            guard !model.usesSourceTimeline, model.phase == .finished, !model.isWorking else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                model.persistEditedTextIfNeeded(outputFolderURL: recorder.outputFolderURL)
+            } catch {
+                // Superseded by newer edits.
+            }
+        }
+        .task(id: feedback?.id) {
+            guard feedback != nil else { return }
             do {
                 try await Task.sleep(for: .seconds(3))
-                copyFeedback = nil
+                feedback = nil
             } catch {
-                // A new copy action or page navigation cancels the previous timeout.
+                // A new action or page navigation cancels the previous timeout.
             }
         }
         .alert("transcription.error.title", isPresented: Binding(
@@ -176,21 +207,28 @@ struct TranscriptionView: View {
         }
     }
 
-    private var filteredTimelineText: String {
-        let bundle = InterfaceLanguage.bundle(for: locale)
-        let systemAudio = String(localized: "source.system_audio", bundle: bundle)
-        let microphone = String(localized: "source.microphone", bundle: bundle)
-        return TranscriptTimeline.grouped(model.segments)
-            .filter { model.filter.includes($0.source) }
-            .map { segment in
-                let sourceName = segment.source == .system ? systemAudio : microphone
-                let seconds = max(0, Int(segment.startTime))
-                let time = seconds >= 3_600
-                    ? String(format: "%02d:%02d:%02d", seconds / 3_600, (seconds % 3_600) / 60, seconds % 60)
-                    : String(format: "%02d:%02d", seconds / 60, seconds % 60)
-                return "[\(time) · \(sourceName)]\n\(segment.text.trimmingCharacters(in: .whitespacesAndNewlines))"
-            }
-            .joined(separator: "\n\n")
+    private var labels: TranscriptLabels {
+        TranscriptLabels.localized(for: locale)
+    }
+
+    private var currentDisplayText: String {
+        TranscriptExporter.displayText(
+            usesSourceTimeline: model.usesSourceTimeline,
+            segments: model.segments,
+            text: model.text,
+            filter: model.filter,
+            labels: labels
+        )
+    }
+
+    private var hasExportableContent: Bool {
+        !currentDisplayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func copyAll() {
+        let value = currentDisplayText
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        reportCopyResult(TranscriptClipboard.copy(value))
     }
 
     private func copySelected() {
@@ -198,13 +236,61 @@ struct TranscriptionView: View {
         reportCopyResult(TranscriptClipboard.copy(selectedText))
     }
 
+    private func copyMeetingPrompt() {
+        let prompt = TranscriptExporter.meetingNotesPrompt(
+            title: model.fileName,
+            content: currentDisplayText,
+            labels: labels
+        )
+        guard !prompt.isEmpty else { return }
+        let succeeded = TranscriptClipboard.copy(prompt)
+        feedback = ActionFeedback(
+            message: succeeded ? "transcription.copied_meeting_prompt" : "transcription.copy_failed",
+            succeeded: succeeded
+        )
+    }
+
+    private func exportTranscript(as format: TranscriptExportFormat) {
+        let content = TranscriptExporter.exportContent(
+            format: format,
+            title: model.fileName,
+            usesSourceTimeline: model.usesSourceTimeline,
+            segments: model.segments,
+            text: model.text,
+            filter: model.filter,
+            modelName: model.displayModelName,
+            labels: labels
+        )
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        let bundle = InterfaceLanguage.bundle(for: locale)
+        let panel = NSSavePanel()
+        panel.title = String(localized: "transcription.export_panel.title", bundle: bundle)
+        panel.prompt = String(localized: "transcription.export", bundle: bundle)
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = TranscriptExporter.suggestedFileName(for: model.fileName, format: format)
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try content.write(to: destination, atomically: true, encoding: .utf8)
+            feedback = ActionFeedback(message: "transcription.exported", succeeded: true)
+        } catch {
+            model.errorMessage = error.localizedDescription
+        }
+    }
+
     private func reportCopyResult(_ succeeded: Bool) {
-        copyFeedback = CopyFeedback(succeeded: succeeded)
+        feedback = ActionFeedback(
+            message: succeeded ? "transcription.copied" : "transcription.copy_failed",
+            succeeded: succeeded
+        )
     }
 }
 
-private struct CopyFeedback {
+private struct ActionFeedback {
     let id = UUID()
+    let message: LocalizedStringKey
     let succeeded: Bool
 }
 

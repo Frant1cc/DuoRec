@@ -1,13 +1,13 @@
 import Foundation
 
-struct TranscriptSegment {
+nonisolated struct TranscriptSegment: Codable, Equatable, Sendable {
     let source: AudioSource?
     let startTime: TimeInterval
     let endTime: TimeInterval
     let text: String
 }
 
-enum TranscriptTimeline {
+nonisolated enum TranscriptTimeline {
     static func grouped(_ segments: [TranscriptSegment]) -> [TranscriptSegment] {
         let ordered = segments.sorted {
             if $0.startTime != $1.startTime { return $0.startTime < $1.startTime }
@@ -33,7 +33,7 @@ enum TranscriptTimeline {
     }
 }
 
-enum TranscriptFilter: Hashable {
+nonisolated enum TranscriptFilter: Hashable, Sendable {
     case all
     case system
     case microphone

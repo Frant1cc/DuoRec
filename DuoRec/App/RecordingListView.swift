@@ -124,6 +124,7 @@ struct RecordingListView: View {
         let isPlaying = preview.isPlaying && preview.recording?.id == recording.id
         let playbackAction: LocalizedStringKey = isPlaying ? "recordings.pause" : "recordings.play"
         let draft = renameDraft.flatMap { $0.recording.id == recording.id ? $0 : nil }
+        let hasTranscript = transcription.hasCachedTranscript(for: recording.id, expectedFileSize: recording.file.byteCount)
         return HStack(spacing: 12) {
             Button { togglePreview(recording) } label: {
                 Label(playbackAction, systemImage: isPlaying ? "pause.fill" : "play.fill")
@@ -137,11 +138,22 @@ struct RecordingListView: View {
                 if let draft {
                     renameField(for: draft)
                 } else {
-                    Text(recording.displayTitle(locale: locale))
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(recording.id.lastPathComponent)
+                    HStack(spacing: 8) {
+                        Text(recording.displayTitle(locale: locale))
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(recording.id.lastPathComponent)
+                        if hasTranscript {
+                            Label("recordings.transcribed", systemImage: "checkmark.circle.fill")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.12), in: Capsule())
+                                .fixedSize()
+                        }
+                    }
                 }
                 Text(recording.details(locale: locale))
                     .font(.caption)
@@ -161,11 +173,24 @@ struct RecordingListView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!draft.canSave || renaming || isTranscribing(recording))
             } else {
-                Button("recordings.transcribe") { transcribe(recording) }
-                    .buttonStyle(.bordered)
-                    .disabled(transcription.isWorking)
+                Button(hasTranscript ? "recordings.view_transcript" : "recordings.transcribe") {
+                    if hasTranscript {
+                        openCachedOrTranscribe(recording)
+                    } else {
+                        transcribe(recording)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(transcription.isWorking)
 
                 Menu {
+                    if hasTranscript {
+                        Button("recordings.retranscribe", systemImage: "arrow.clockwise") {
+                            transcribe(recording)
+                        }
+                        .disabled(transcription.isWorking || trashing != nil)
+                        Divider()
+                    }
                     Button("recordings.rename.action", systemImage: "pencil") {
                         renameDraft = RenameDraft(recording: recording, name: recording.editableName)
                     }
@@ -232,6 +257,7 @@ struct RecordingListView: View {
                 }
                 preview.didRename(from: draft.recording.id, to: renamed, in: folder)
                 recorder.didRenameRecording(from: draft.recording.id, to: renamed.id)
+                transcription.didRenameRecording(from: draft.recording.id, to: renamed.id)
                 renameDraft = nil
                 renameFocus = nil
                 refreshCount += 1
@@ -245,6 +271,19 @@ struct RecordingListView: View {
 
     private func togglePreview(_ recording: SavedRecording) {
         preview.toggle(recording, in: recorder.outputFolderURL)
+    }
+
+    private func openCachedOrTranscribe(_ recording: SavedRecording) {
+        guard !transcription.isWorking, trashing != recording.id else { return }
+        if transcription.openCachedTranscript(
+            for: recording.id,
+            outputFolderURL: recorder.outputFolderURL,
+            expectedFileSize: recording.file.byteCount
+        ) {
+            openTranscription()
+            return
+        }
+        transcribe(recording)
     }
 
     private func transcribe(_ recording: SavedRecording) {
@@ -316,6 +355,7 @@ struct RecordingListView: View {
             trashError = error.localizedDescription
         }
         recorder.didTrashRecordings(moved)
+        transcription.didTrashRecordings(moved)
     }
 
     private func presentation<Value>(for value: Binding<Value?>) -> Binding<Bool> {

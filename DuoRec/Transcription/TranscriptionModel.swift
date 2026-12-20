@@ -29,21 +29,28 @@ final class TranscriptionModel: ObservableObject {
     private var activeTrackIndex = 0
     @Published private(set) var progress: Double = 0
     @Published private(set) var runningModelName: String?
+    @Published private(set) var savedModelName: String?
+    @Published private(set) var loadedFromCache = false
+    @Published private(set) var storeRevision = 0
     @Published private(set) var documentID = UUID()
+    private let store: TranscriptStore
     private let sourceResolver: (URL) async throws -> URL?
     private let trackExtractor: (URL) async throws -> [AudioTrackExtractor.Track]
 
     init(models: WhisperModelStore? = nil,
          engine: (any WhisperRecognizing)? = nil,
+         store: TranscriptStore = .shared,
          sourceResolver: @escaping (URL) async throws -> URL? = AudioTrackExtractor.transcriptionSourceURL,
          trackExtractor: @escaping (URL) async throws -> [AudioTrackExtractor.Track] = AudioTrackExtractor.transcriptionTracks) {
         self.models = models ?? WhisperModelStore()
         self.engine = engine ?? WhisperTranscriber()
+        self.store = store
         self.sourceResolver = sourceResolver
         self.trackExtractor = trackExtractor
     }
 
     var isWorking: Bool { phase == .preparing || phase == .transcribing }
+    var displayModelName: String? { runningModelName ?? savedModelName }
 
     func chooseFile(outputFolderURL: URL) {
         guard !isWorking else { return }
@@ -65,6 +72,8 @@ final class TranscriptionModel: ObservableObject {
         cancellation.cancel()
         progress = 0
         runningModelName = nil
+        savedModelName = nil
+        loadedFromCache = false
         phase = .idle
         text = ""
         filter = .all
@@ -72,6 +81,72 @@ final class TranscriptionModel: ObservableObject {
         usesSourceTimeline = false
         fileURL = nil
         errorMessage = nil
+    }
+
+    func hasCachedTranscript(for url: URL, expectedFileSize: Int64? = nil) -> Bool {
+        _ = storeRevision
+        return store.hasTranscript(for: url, expectedFileSize: expectedFileSize)
+    }
+
+    @discardableResult
+    func openCachedTranscript(for url: URL, outputFolderURL: URL, expectedFileSize: Int64? = nil) -> Bool {
+        guard !isWorking else { return false }
+        let hasFileScope = url.startAccessingSecurityScopedResource()
+        let isSavedRecording = url.deletingLastPathComponent().standardizedFileURL == outputFolderURL.standardizedFileURL
+        let hasFolderScope = isSavedRecording && outputFolderURL.startAccessingSecurityScopedResource()
+        defer {
+            if hasFileScope { url.stopAccessingSecurityScopedResource() }
+            if hasFolderScope { outputFolderURL.stopAccessingSecurityScopedResource() }
+        }
+
+        guard let stored = store.load(for: url, expectedFileSize: expectedFileSize) else {
+            return false
+        }
+        cancel()
+        documentID = UUID()
+        fileURL = url
+        usesSourceTimeline = stored.usesSourceTimeline
+        segments = stored.segments
+        text = stored.text
+        savedModelName = stored.modelName
+        loadedFromCache = true
+        progress = 1
+        phase = .finished
+        return true
+    }
+
+    func persistEditedTextIfNeeded(outputFolderURL: URL) {
+        guard !isWorking, phase == .finished, !usesSourceTimeline, let url = fileURL else { return }
+        let hasFileScope = url.startAccessingSecurityScopedResource()
+        let isSavedRecording = url.deletingLastPathComponent().standardizedFileURL == outputFolderURL.standardizedFileURL
+        let hasFolderScope = isSavedRecording && outputFolderURL.startAccessingSecurityScopedResource()
+        defer {
+            if hasFileScope { url.stopAccessingSecurityScopedResource() }
+            if hasFolderScope { outputFolderURL.stopAccessingSecurityScopedResource() }
+        }
+        guard let existing = store.load(for: url), existing.text != text else { return }
+        try? store.save(existing.withUpdatedText(text), for: url)
+    }
+
+    func didRenameRecording(from previous: URL, to renamed: URL) {
+        store.move(from: previous, to: renamed)
+        if fileURL?.resolvingSymlinksInPath().standardizedFileURL == previous.resolvingSymlinksInPath().standardizedFileURL {
+            fileURL = renamed
+        }
+        storeRevision += 1
+    }
+
+    func didTrashRecordings(_ urls: [URL]) {
+        for url in urls {
+            store.remove(for: url)
+        }
+        storeRevision += 1
+    }
+
+    @discardableResult
+    func retranscribe(outputFolderURL: URL) -> Task<Void, Never>? {
+        guard let fileURL, !isWorking else { return nil }
+        return transcribe(url: fileURL, outputFolderURL: outputFolderURL)
     }
 
     @discardableResult
@@ -111,8 +186,24 @@ final class TranscriptionModel: ObservableObject {
                 guard documentID == currentGeneration, !Task.isCancelled else { return }
                 progress = 1
                 phase = .finished
+                savedModelName = runningModelName
+                loadedFromCache = false
                 let hasSpeech = usesSourceTimeline ? !segments.isEmpty : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if !hasSpeech { errorMessage = String(localized: "transcription.error.no_speech", bundle: InterfaceLanguage.bundle) }
+                if !hasSpeech {
+                    errorMessage = String(localized: "transcription.error.no_speech", bundle: InterfaceLanguage.bundle)
+                } else if let fileSize = TranscriptStore.fileSize(at: url) {
+                    let stored = StoredTranscript(
+                        modelName: runningModelName,
+                        fileName: url.lastPathComponent,
+                        fileSize: fileSize,
+                        usesSourceTimeline: usesSourceTimeline,
+                        segments: segments,
+                        text: text
+                    )
+                    if (try? store.save(stored, for: url)) != nil {
+                        storeRevision += 1
+                    }
+                }
             } catch {
                 guard documentID == currentGeneration, !Task.isCancelled else { return }
                 phase = .failed
@@ -223,6 +314,7 @@ final class TranscriptionModel: ObservableObject {
             segments.append(contentsOf: collected)
             segments.sort { $0.startTime < $1.startTime }
         } else {
+            segments = collected
             text = collected.map(\.text).joined()
         }
         progress = max(progress, min(1, progressStart + progressWeight))
